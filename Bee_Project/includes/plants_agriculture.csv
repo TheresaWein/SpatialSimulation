@@ -1,7 +1,7 @@
-id,name,type,flowers_per_cell,nectar_per_flower_uL,sugar_pct,nectar_per_cell_mL,flowering_start_day,flowering_end_day
-1,dandelion,flower,300,1,50,0.3,1,42
-5,cornflower,flower,200,0.5,40,0.1,43,62
-9,daisy,flower,400,0.2,40,0.08,1,62
-10,poppy,flower,150,0,0,0.0,36,62
-20,bee balm,flower,300,0.5,30,0.15,42,62
-22,rape,monoculture,25000,0.5,50,12.5,1,31
+id,name,type,flowers_per_cell,nectar_per_flower_uL,sugar_pct,nectar_per_cell_mL,flowering_start_day,flowering_end_day,nectar_start_hour,nectar_end_hour,nectar_per_flower_uL_per_h,nectar_per_cell_uL_per_h
+1,dandelion,flower,300,1,50,0.3,1,42,8,14,0.1667,50.0
+5,cornflower,flower,200,0.5,40,0.1,43,62,8,16,0.0625,12.5
+9,daisy,flower,400,0.2,40,0.08,1,62,9,17,0.025,10.0
+10,poppy,flower,150,0,0,0.0,36,62,6,12,0.0,0.0
+20,bee balm,flower,300,0.5,30,0.15,42,62,8,18,0.05,15.0
+22,rape,monoculture,25000,0.5,50,12.5,1,31,8,17,0.0556,1388.89

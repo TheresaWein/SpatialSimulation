@@ -27,13 +27,16 @@ global {
 	bool is_daytime <- true update: current_date.hour >= 6 and current_date.hour < 18;
 
 	/* Number of wild bee nests, placed at random locations in the landscape */
-	int nb_wildbee_nests <- 885;
+	int nb_wildbee_nests <- 86;
 
 	/* Number of wildbees that live in (and start from) each wild bee nest */
 	int nb_wildbees_per_nest <- 1;
 
 	/* Number of honey bees that live in (and start from) the central hive */
-	int nb_honeybees <- 2000;
+	int nb_honeybees <- 200;
+
+	/* Share of the honey bees that are scouts (the others are workers): 10 % */
+	float scout_share <- 0.1;
 
 	/* ---------- Scenario ---------- */
 
@@ -57,6 +60,31 @@ global {
 
 	/* Last flowering day of each plant species (day 1 = 20 April), by species id */
 	map<int, int> species_end_day;
+
+	/* Hour from which each plant species secretes nectar (e.g. 8 = 08:00), by species id */
+	map<int, int> species_nectar_start_hour;
+
+	/* Hour until which each plant species secretes nectar (e.g. 14 = until 14:00), by species id */
+	map<int, int> species_nectar_end_hour;
+
+	/* Nectar secretion (regrowth) per cell of each plant species, in µL per hour, by species id */
+	map<int, float> species_regrowth;
+
+	/* Earliest secretion start hour of all species with nectar regrowth; before it,
+	   the nectar regrowth loop is skipped (set when reading the plant table) */
+	int earliest_secretion_hour <- 24;
+
+	/* Latest secretion end hour of all species with nectar regrowth; from it on,
+	   the nectar regrowth loop is skipped (set when reading the plant table) */
+	int latest_secretion_hour <- 0;
+
+	/* ---------- Pollination ---------- */
+
+	/* Number of pollination events (pollinated flowers) of each plant species by honey bees */
+	map<int, int> pollinations_by_honeybees;
+
+	/* Number of pollination events (pollinated flowers) of each plant species by wildbees */
+	map<int, int> pollinations_by_wildbees;
 
 	/* Display colour of each plant species, indexed by species id (position 0 = no plant).
 	   The colours follow the real flower colour of each species; similar colours are shaded
@@ -113,6 +141,25 @@ global {
 	/* Current nectar of each cell in mL */
 	field nectar <- field(nb_cells, nb_cells, 0.0);
 
+	/* Number of pollination events (pollinated flowers) of each cell, by all bees */
+	field pollinations <- field(nb_cells, nb_cells, 0.0);
+
+	/* Cells of each plant species, by species id; a cell is stored as one number
+	   key = i * nb_cells + j (column i, row j) */
+	map<int, list<int>> cells_of_species;
+
+	/* Cells whose nectar is below their maximum and which regrow (keys as in cells_of_species);
+	   only these cells are updated each cycle, to keep the simulation fast */
+	map<int, bool> depleted_cells;
+
+	/* Interval of the nectar regrowth in minutes: every 60 min (at each full hour) the
+	   depleted cells get the secretion of the next hour at once (saves time compared to
+	   every cycle) */
+	int regrowth_interval <- 60;
+
+	/* Day for which the flowering start / end of the species was last applied to the cells */
+	int last_flowering_update_day <- 1;
+
 	/* ---------- Random plant patches ---------- */
 
 	/* Number of circular plant patches placed at random in the landscape */
@@ -155,6 +202,7 @@ global {
 		} else {
 			do create_agricultural_landscape;
 		}
+		do prepare_plant_cells;
 		do prepare_map_legend;
 		create honeybee_hive {
 			location <- world.location;
@@ -162,6 +210,9 @@ global {
 				home <- myself;
 				location <- myself.location;
 			}
+		}
+		ask int(nb_honeybees * scout_share) among honeybee {
+			is_scout <- true;
 		}
 		create wildbee_nest number: nb_wildbee_nests {
 			create wildbee number: nb_wildbees_per_nest {
@@ -183,6 +234,87 @@ global {
 			species_nectar[id] <- float(data[6, r]);
 			species_start_day[id] <- int(data[7, r]);
 			species_end_day[id] <- int(data[8, r]);
+			species_nectar_start_hour[id] <- int(data[9, r]);
+			species_nectar_end_hour[id] <- int(data[10, r]);
+			species_regrowth[id] <- float(data[12, r]);
+			if (species_regrowth[id] > 0) {
+				earliest_secretion_hour <- min(earliest_secretion_hour, species_nectar_start_hour[id]);
+				latest_secretion_hour <- max(latest_secretion_hour, species_nectar_end_hour[id]);
+			}
+			pollinations_by_honeybees[id] <- 0;
+			pollinations_by_wildbees[id] <- 0;
+			cells_of_species[id] <- [];
+		}
+	}
+
+	/* Action prepare_plant_cells: stores the cells of each species in cells_of_species and
+	   sets the nectar of every cell whose species does not flower on day 1 to 0
+	   (nectar is 0 outside the flowering period; species flowering on day 1 start full) */
+	action prepare_plant_cells {
+		loop i from: 0 to: nb_cells - 1 {
+			loop j from: 0 to: nb_cells - 1 {
+				int sp <- int(plant_species[i, j]);
+				if (sp > 0) {
+					add i * nb_cells + j to: cells_of_species[sp];
+					if (!is_flowering(sp)) {
+						nectar[i, j] <- 0.0;
+					}
+				}
+			}
+		}
+	}
+
+	/* Reflex update_flowering: once per day (first cycle of a new day), species that start
+	   flowering today get nectar 0 in all their cells and start to regrow; species whose
+	   flowering ended yesterday get nectar 0 and stop regrowing */
+	reflex update_flowering when: current_day != last_flowering_update_day {
+		last_flowering_update_day <- current_day;
+		list<int> starting <- species_name.keys where (species_start_day[each] = current_day);
+		list<int> ending <- species_name.keys where (species_end_day[each] = current_day - 1);
+		loop sp over: starting {
+			loop key over: cells_of_species[sp] {
+				nectar[key div nb_cells, key mod nb_cells] <- 0.0;
+				if (max_nectar[key div nb_cells, key mod nb_cells] > 0) {
+					depleted_cells[key] <- true;
+				}
+			}
+		}
+		loop sp over: ending {
+			loop key over: cells_of_species[sp] {
+				nectar[key div nb_cells, key mod nb_cells] <- 0.0;
+				if (depleted_cells contains_key key) {
+					remove key: key from: depleted_cells;
+				}
+			}
+		}
+	}
+
+	/* Reflex regrow_nectar: during daytime, every regrowth_interval minutes (with 60: at
+	   each full hour), every depleted cell whose species flowers and is within its nectar
+	   secretion hours gains species_regrowth (µL per hour) * regrowth_interval, i.e. the
+	   secretion of the next interval, up to its maximum nectar; cells that are full again
+	   leave the depleted list. No regrowth at night (and not in the skipped night step);
+	   outside the secretion hours of all species (before earliest_secretion_hour, from
+	   latest_secretion_hour on) the loop is skipped completely to save time */
+	reflex regrow_nectar when: is_daytime and !empty(depleted_cells)
+			and current_date.minute mod regrowth_interval = 0
+			and current_date.hour >= earliest_secretion_hour and current_date.hour < latest_secretion_hour {
+		int hour <- current_date.hour;
+		list<int> refilled <- [];
+		loop key over: depleted_cells.keys {
+			int i <- key div nb_cells;
+			int j <- key mod nb_cells;
+			int sp <- int(plant_species[i, j]);
+			if (is_flowering(sp) and hour >= species_nectar_start_hour[sp] and hour < species_nectar_end_hour[sp]) {
+				float n <- min(max_nectar[i, j], nectar[i, j] + species_regrowth[sp] * (regrowth_interval / 60.0) / 1000.0);
+				nectar[i, j] <- n;
+				if (n >= max_nectar[i, j]) {
+					add key to: refilled;
+				}
+			}
+		}
+		loop key over: refilled {
+			remove key: key from: depleted_cells;
 		}
 	}
 
@@ -304,6 +436,25 @@ species honeybee_hive {
 	/* Display size of the hive symbol; only for visibility, no effect on the simulation */
 	float symbol_size <- 60 #m;
 
+	/* Total nectar delivered to the hive by its honey bees, in µL */
+	float stored_nectar <- 0.0;
+
+	/* Dance list: locations (cell centres) of the rich patches that scouts danced for */
+	list<point> dance_patches <- [];
+
+	/* Dance list: simulation time (s) until which each dance can be followed,
+	   in the same order as dance_patches */
+	list<float> dance_end_times <- [];
+
+	/* Reflex remove_old_dances: removes the dances whose time is over; dances are added in
+	   time order, so the oldest ones are always at the start of the lists */
+	reflex remove_old_dances {
+		loop while: !empty(dance_end_times) and first(dance_end_times) <= time {
+			remove index: 0 from: dance_end_times;
+			remove index: 0 from: dance_patches;
+		}
+	}
+
 	/* Aspect base: orange-brown square with a black outline */
 	aspect base {
 		draw square(symbol_size) color: rgb(205, 120, 30) border: #black;
@@ -324,8 +475,15 @@ species wildbee_nest {
 	}
 }
 
-/* Species honeybee: a honey bee that, for now, moves randomly through the environment */
+/* Species honeybee: a honey bee of the central hive, either a scout or a worker.
+   Scouts search for flowering cells (most nectar within their perception radius), collect
+   nectar, bring it home and dance for rich patches. Workers wait in the hive for a dance,
+   fly to the danced patch, collect nectar there, and return to the same patch as long as
+   it is rich */
 species honeybee skills: [moving] {
+	/* Role of the honey bee: true = scout, false = worker (set at initialisation) */
+	bool is_scout <- false;
+
 	/* Hive the honey bee lives in and starts from */
 	honeybee_hive home;
 
@@ -345,10 +503,208 @@ species honeybee skills: [moving] {
 	   it has no effect on the simulation */
 	float marker_size <- 20 #m;
 
-	/* Reflex move: during daytime the honey bee wanders randomly, turning by at most
-	   +/- turn_amplitude / 2 degrees and moving speed * step = 240 m per step */
-	reflex move when: is_daytime {
-		do wander amplitude: turn_amplitude speed: speed;
+	/* Radius within which the honey bee perceives flowering plants: 30 m (6 cells) */
+	float perception_radius <- 30 #m;
+
+	/* Maximum distance from the hive in which the honey bee forages */
+	float foraging_distance <- 300 #m;
+
+	/* Maximum amount of nectar the honey bee can carry, in µL */
+	float load_capacity <- 40.0;
+
+	/* Amount of nectar collected from one flower, in µL */
+	float nectar_per_flower <- 1.0;
+
+	/* Number of flowers the honey bee visits per cycle (1 min) on a flowering cell */
+	int flowers_per_cycle <- 10;
+
+	/* Time the honey bee rests in the hive after unloading */
+	float rest_duration <- 2 #minute;
+
+	/* Nectar left in a cell from which the cell counts as a rich patch, in mL */
+	float rich_nectar <- 1.0;
+
+	/* Time during which a scout's dance can be followed by workers */
+	float dance_duration <- 30 #minute;
+
+	/* Nectar the honey bee currently carries, in µL */
+	float load <- 0.0;
+
+	/* Number of cycles the honey bee still rests in the hive */
+	int rest_left <- 0;
+
+	/* True while the honey bee flies home (full load, or worker without a patch) */
+	bool returning <- false;
+
+	/* Worker: the patch (cell centre) it flies to and collects from; nil = no patch,
+	   the worker then waits in the hive for a dance */
+	point patch <- nil;
+
+	/* True if the last visited cell still had at least rich_nectar after the visit;
+	   used by scouts to decide on a dance and by workers to keep their patch */
+	bool last_cell_rich <- false;
+
+	/* Scout: location of the last visited cell, danced for if it was rich */
+	point last_cell <- nil;
+
+	/* Plant species whose pollen the honey bee currently carries (several species possible);
+	   cleared when it unloads in the hive */
+	list<int> pollen <- [];
+
+	/* Reflex daily_activity: during daytime, the honey bee either rests in the hive,
+	   flies home, or forages as a scout or as a worker */
+	reflex daily_activity when: is_daytime {
+		if (rest_left > 0) {
+			rest_left <- rest_left - 1;
+		} else if (returning or load >= load_capacity) {
+			do return_home;
+		} else if (is_scout) {
+			do scout_forage;
+		} else {
+			do worker_forage;
+		}
+	}
+
+	/* Action return_home: flies straight to the hive (at most speed * step = 240 m per step);
+	   on arrival, unloads into the hive's stored nectar; a scout dances for its last cell if
+	   it was rich (added to the hive's dance list for dance_duration); a worker keeps its
+	   patch only if it was still rich; the pollen is deposited (cleared); then the honey bee
+	   rests for rest_duration */
+	action return_home {
+		returning <- true;
+		do goto target: home.location speed: speed;
+		if (location = home.location) {
+			home.stored_nectar <- home.stored_nectar + load;
+			load <- 0.0;
+			pollen <- [];
+			if (is_scout and last_cell != nil and last_cell_rich) {
+				home.dance_patches <- home.dance_patches + [last_cell];
+				home.dance_end_times <- home.dance_end_times + [time + dance_duration];
+			}
+			if (!is_scout and !last_cell_rich) {
+				patch <- nil;
+			}
+			last_cell <- nil;
+			returning <- false;
+			rest_left <- int(rest_duration / step);
+		}
+	}
+
+	/* Action scout_forage: searches for the cell with the most nectar within the perception
+	   radius; if one is found, the scout flies to it and collects nectar in the same cycle;
+	   otherwise it wanders randomly (speed * step = 240 m) within its foraging distance.
+	   The scout does not remember cells and searches again every cycle */
+	action scout_forage {
+		point flower <- find_richest_flower(location);
+		if (flower != nil) {
+			do goto target: flower speed: speed;
+			do collect_nectar;
+			last_cell <- flower;
+		} else {
+			do wander amplitude: turn_amplitude speed: speed;
+			do stay_in_range;
+		}
+	}
+
+	/* Action worker_forage: a worker without a patch takes a random danced patch from the
+	   hive, or waits in the hive if there is no dance; with a patch it flies there and
+	   collects nectar. If the patch cell has less than one flower of nectar, the worker
+	   searches within its perception radius for the cell with the most nectar and makes it
+	   its new patch; if there is none, it forgets the patch and flies home */
+	action worker_forage {
+		if (patch = nil and !empty(home.dance_patches)) {
+			patch <- one_of(home.dance_patches);
+		}
+		if (patch != nil) {
+			do goto target: patch speed: speed;
+			if (location = patch) {
+				if (cell_nectar(patch) < nectar_per_flower / 1000.0) {
+					point other <- find_richest_flower(patch);
+					if (other = nil) {
+						patch <- nil;
+						last_cell_rich <- false;
+						returning <- true;
+					} else {
+						patch <- other;
+						do goto target: patch speed: speed;
+						do collect_nectar;
+					}
+				} else {
+					do collect_nectar;
+				}
+			}
+		}
+	}
+
+	/* Function cell_nectar: nectar (mL) of the cell that contains the given point */
+	float cell_nectar (point p) {
+		return nectar[min(nb_cells - 1, int(p.x / cell_size)), min(nb_cells - 1, int(p.y / cell_size))];
+	}
+
+	/* Function find_richest_flower: returns the centre of the cell within the perception
+	   radius around the given point that lies within the foraging distance of the hive,
+	   has a plant that flowers today and holds the most nectar (at least one flower);
+	   nil if there is none */
+	point find_richest_flower (point centre) {
+		int ci <- min(nb_cells - 1, int(centre.x / cell_size));
+		int cj <- min(nb_cells - 1, int(centre.y / cell_size));
+		int r <- int(perception_radius / cell_size);
+		point best <- nil;
+		float best_nectar <- nectar_per_flower / 1000.0;
+		loop i from: max(0, ci - r) to: min(nb_cells - 1, ci + r) {
+			loop j from: max(0, cj - r) to: min(nb_cells - 1, cj + r) {
+				point c <- {(i + 0.5) * cell_size, (j + 0.5) * cell_size};
+				if (nectar[i, j] >= best_nectar and (centre distance_to c) <= perception_radius
+						and (home.location distance_to c) <= foraging_distance) {
+					int sp <- int(plant_species[i, j]);
+					if (sp > 0 and world.is_flowering(sp)) {
+						best <- c;
+						best_nectar <- nectar[i, j];
+					}
+				}
+			}
+		}
+		return best;
+	}
+
+	/* Action collect_nectar: visits up to flowers_per_cycle flowers on the current cell,
+	   limited by the free load capacity and the nectar in the cell; each flower gives
+	   nectar_per_flower µL, which is removed from the nectar field (field unit: mL), and the
+	   cell is marked as depleted so it regrows. Every visited flower is pollinated if the
+	   honey bee already carries pollen of its species; afterwards the honey bee carries
+	   pollen of this species. Finally it notes whether the cell is still a rich patch */
+	action collect_nectar {
+		int i <- min(nb_cells - 1, int(location.x / cell_size));
+		int j <- min(nb_cells - 1, int(location.y / cell_size));
+		int sp <- int(plant_species[i, j]);
+		int free_flowers <- int(floor((load_capacity - load) / nectar_per_flower + 0.000001));
+		int cell_flowers <- int(floor(nectar[i, j] * 1000.0 / nectar_per_flower + 0.000001));
+		int nb_flowers <- min([flowers_per_cycle, free_flowers, cell_flowers]);
+		float amount <- nb_flowers * nectar_per_flower;
+		load <- load + amount;
+		nectar[i, j] <- max(0.0, nectar[i, j] - amount / 1000.0);
+		if (nb_flowers > 0) {
+			depleted_cells[i * nb_cells + j] <- true;
+			int events <- (pollen contains sp) ? nb_flowers : nb_flowers - 1;
+			if (events > 0) {
+				pollinations[i, j] <- pollinations[i, j] + events;
+				pollinations_by_honeybees[sp] <- pollinations_by_honeybees[sp] + events;
+			}
+			if (!(pollen contains sp)) {
+				add sp to: pollen;
+			}
+		}
+		last_cell_rich <- nectar[i, j] >= rich_nectar;
+	}
+
+	/* Action stay_in_range: if the honey bee is farther than foraging_distance from the hive,
+	   it is placed on the foraging circle around the hive and turned towards the hive */
+	action stay_in_range {
+		float d <- location distance_to home.location;
+		if (d > foraging_distance) {
+			location <- home.location + (location - home.location) * (foraging_distance / d);
+			heading <- location towards home.location;
+		}
 	}
 
 	/* Reflex go_home: at night the honey bee flies straight back to its hive
@@ -370,8 +726,9 @@ species honeybee skills: [moving] {
 }
 
 /* Species wildbee: a wild bee that, during daytime, searches for flowering plants within its
-   perception radius, collects nectar until its load is full, brings it to its nest and rests
-   there for a short time; it does not remember flowers and searches again every cycle */
+   perception radius (also plants without nectar, for pollen), collects nectar and pollen and
+   pollinates flowers, brings a full load to its nest and rests there for a short time;
+   it does not remember flowers and searches again every cycle */
 species wildbee skills: [moving] {
 	/* Nest the wildbee lives in and starts from */
 	wildbee_nest home;
@@ -416,6 +773,10 @@ species wildbee skills: [moving] {
 	/* Number of cycles the wildbee still rests in its nest */
 	int rest_left <- 0;
 
+	/* Plant species whose pollen the wildbee currently carries (several species possible);
+	   cleared when it unloads in its nest */
+	list<int> pollen <- [];
+
 	/* Reflex daily_activity: during daytime, the wildbee either rests in its nest,
 	   flies home with a full load, or forages (searches, flies to a flower, collects) */
 	reflex daily_activity when: is_daytime {
@@ -429,19 +790,20 @@ species wildbee skills: [moving] {
 	}
 
 	/* Action return_home: flies straight to the nest (at most speed * step = 360 m per step);
-	   on arrival, adds the load to the nest's stored nectar, empties the load and starts
-	   resting for rest_duration */
+	   on arrival, adds the load to the nest's stored nectar, empties the load, deposits
+	   (clears) its pollen and starts resting for rest_duration */
 	action return_home {
 		do goto target: home.location speed: speed;
 		if (location = home.location) {
 			home.stored_nectar <- home.stored_nectar + load;
 			load <- 0.0;
+			pollen <- [];
 			rest_left <- int(rest_duration / step);
 		}
 	}
 
-	/* Action forage: searches for the nearest suitable flower cell; if one is found, the
-	   wildbee flies to it and collects nectar in the same cycle; otherwise it wanders
+	/* Action forage: searches for a random suitable flower cell; if one is found, the
+	   wildbee flies to it and visits its flowers in the same cycle; otherwise it wanders
 	   randomly (speed * step = 360 m) and is kept within its foraging distance */
 	action forage {
 		point flower <- find_flower();
@@ -454,43 +816,63 @@ species wildbee skills: [moving] {
 		}
 	}
 
-	/* Function find_flower: returns the centre of the nearest cell within the perception
-	   radius that lies within the foraging distance of the nest, has a plant that flowers
-	   today and holds at least the nectar of one flower; nil if there is none */
+	/* Function find_flower: returns the centre of a random cell within the perception
+	   radius that lies within the foraging distance of the nest and has a plant that
+	   flowers today; nectar plants need at least the nectar of one flower, plants without
+	   nectar (pollen only, e.g. poppy) are always suitable; nil if there is none */
 	point find_flower {
 		int ci <- min(nb_cells - 1, int(location.x / cell_size));
 		int cj <- min(nb_cells - 1, int(location.y / cell_size));
 		int r <- int(perception_radius / cell_size);
-		point best <- nil;
-		float best_dist <- #infinity;
+		list<point> candidates <- [];
 		loop i from: max(0, ci - r) to: min(nb_cells - 1, ci + r) {
 			loop j from: max(0, cj - r) to: min(nb_cells - 1, cj + r) {
 				point c <- {(i + 0.5) * cell_size, (j + 0.5) * cell_size};
-				float d <- location distance_to c;
-				if (d <= perception_radius and d < best_dist and (home.location distance_to c) <= foraging_distance) {
+				if ((location distance_to c) <= perception_radius and (home.location distance_to c) <= foraging_distance) {
 					int sp <- int(plant_species[i, j]);
-					if (sp > 0 and nectar[i, j] >= nectar_per_flower / 1000.0 and world.is_flowering(sp)) {
-						best <- c;
-						best_dist <- d;
+					if (sp > 0 and world.is_flowering(sp)
+							and (max_nectar[i, j] = 0.0 or nectar[i, j] >= nectar_per_flower / 1000.0)) {
+						add c to: candidates;
 					}
 				}
 			}
 		}
-		return best;
+		return empty(candidates) ? nil : one_of(candidates);
 	}
 
-	/* Action collect_nectar: visits up to flowers_per_cycle flowers on the current cell,
-	   limited by the free load capacity and the nectar in the cell; each flower gives
-	   nectar_per_flower µL, which is removed from the nectar field (field unit: mL) */
+	/* Action collect_nectar: visits flowers on the current cell. On a nectar plant, up to
+	   flowers_per_cycle flowers, limited by the free load capacity and the nectar in the
+	   cell; each flower gives nectar_per_flower µL, removed from the nectar field (mL), and
+	   the cell is marked as depleted so it regrows. On a plant without nectar,
+	   flowers_per_cycle flowers are visited for pollen only. Every visited flower is
+	   pollinated if the wildbee already carries pollen of its species; afterwards the
+	   wildbee carries pollen of this species */
 	action collect_nectar {
 		int i <- min(nb_cells - 1, int(location.x / cell_size));
 		int j <- min(nb_cells - 1, int(location.y / cell_size));
-		int free_flowers <- int(floor((load_capacity - load) / nectar_per_flower + 0.000001));
-		int cell_flowers <- int(floor(nectar[i, j] * 1000.0 / nectar_per_flower + 0.000001));
-		int nb_flowers <- min([flowers_per_cycle, free_flowers, cell_flowers]);
-		float amount <- nb_flowers * nectar_per_flower;
-		load <- load + amount;
-		nectar[i, j] <- max(0.0, nectar[i, j] - amount / 1000.0);
+		int sp <- int(plant_species[i, j]);
+		int nb_flowers <- flowers_per_cycle;
+		if (max_nectar[i, j] > 0) {
+			int free_flowers <- int(floor((load_capacity - load) / nectar_per_flower + 0.000001));
+			int cell_flowers <- int(floor(nectar[i, j] * 1000.0 / nectar_per_flower + 0.000001));
+			nb_flowers <- min([flowers_per_cycle, free_flowers, cell_flowers]);
+			float amount <- nb_flowers * nectar_per_flower;
+			load <- load + amount;
+			nectar[i, j] <- max(0.0, nectar[i, j] - amount / 1000.0);
+			if (amount > 0) {
+				depleted_cells[i * nb_cells + j] <- true;
+			}
+		}
+		if (nb_flowers > 0) {
+			int events <- (pollen contains sp) ? nb_flowers : nb_flowers - 1;
+			if (events > 0) {
+				pollinations[i, j] <- pollinations[i, j] + events;
+				pollinations_by_wildbees[sp] <- pollinations_by_wildbees[sp] + events;
+			}
+			if (!(pollen contains sp)) {
+				add sp to: pollen;
+			}
+		}
 	}
 
 	/* Action stay_in_range: if the wildbee is farther than foraging_distance from its nest,

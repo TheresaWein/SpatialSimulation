@@ -1,22 +1,22 @@
-id,name,type,flowers_per_cell,nectar_per_flower_uL,sugar_pct,nectar_per_cell_mL,flowering_start_day,flowering_end_day
-1,dandelion,flower,300,1,50,0.3,1,42
-2,thyme,herb,2000,0.05,30,0.1,43,62
-3,apple tree,fruit tree,3000,2,35,6.0,1,26
-4,cherry tree,fruit tree,5000,2,30,10.0,1,16
-5,cornflower,flower,200,0.5,40,0.1,43,62
-6,raspberry shrub,fruit shrub,800,3,35,2.4,36,62
-7,lilac,shrub,3000,0.2,30,0.6,12,42
-8,elderberry tree,fruit tree,5000,0,0,0.0,36,62
-9,daisy,flower,400,0.2,40,0.08,1,62
-10,poppy,flower,150,0,0,0.0,36,62
-11,rose bush,shrub,100,0,0,0.0,43,62
-12,pear tree,fruit tree,3000,1.5,15,4.5,1,21
-13,peach tree,fruit tree,2000,1.5,30,3.0,1,10
-14,basil,herb,1000,0.2,30,0.2,45,62
-15,chamomile,flower,500,0.1,35,0.05,43,62
-16,sweet clove,flower,3000,0.05,40,0.15,51,62
-17,cranberry shrub,fruit shrub,500,0.3,30,0.15,51,62
-18,hyazinth,flower,200,1,30,0.2,1,11
-19,lavender,shrub,2000,0.1,40,0.2,40,62
-20,bee balm,flower,300,0.5,30,0.15,42,62
-21,primrose,flower,150,1,35,0.15,1,11
+id,name,type,flowers_per_cell,nectar_per_flower_uL,sugar_pct,nectar_per_cell_mL,flowering_start_day,flowering_end_day,nectar_start_hour,nectar_end_hour,nectar_per_flower_uL_per_h,nectar_per_cell_uL_per_h
+1,dandelion,flower,300,1,50,0.3,1,42,8,14,0.1667,50.0
+2,thyme,herb,2000,0.05,30,0.1,43,62,9,17,0.0063,12.5
+3,apple tree,fruit tree,3000,2,35,6.0,1,26,9,17,0.25,750.0
+4,cherry tree,fruit tree,5000,2,30,10.0,1,16,8,17,0.2222,1111.11
+5,cornflower,flower,200,0.5,40,0.1,43,62,8,16,0.0625,12.5
+6,raspberry shrub,fruit shrub,800,3,35,2.4,36,62,7,19,0.25,200.0
+7,lilac,shrub,3000,0.2,30,0.6,12,42,9,18,0.0222,66.67
+8,elderberry tree,fruit tree,5000,0,0,0.0,36,62,8,18,0.0,0.0
+9,daisy,flower,400,0.2,40,0.08,1,62,9,17,0.025,10.0
+10,poppy,flower,150,0,0,0.0,36,62,6,12,0.0,0.0
+11,rose bush,shrub,100,0,0,0.0,43,62,7,14,0.0,0.0
+12,pear tree,fruit tree,3000,1.5,15,4.5,1,21,9,17,0.1875,562.5
+13,peach tree,fruit tree,2000,1.5,30,3.0,1,10,9,17,0.1875,375.0
+14,basil,herb,1000,0.2,30,0.2,45,62,9,17,0.025,25.0
+15,chamomile,flower,500,0.1,35,0.05,43,62,9,17,0.0125,6.25
+16,sweet clove,flower,3000,0.05,40,0.15,51,62,8,18,0.005,15.0
+17,cranberry shrub,fruit shrub,500,0.3,30,0.15,51,62,8,17,0.0333,16.67
+18,hyazinth,flower,200,1,30,0.2,1,11,9,17,0.125,25.0
+19,lavender,shrub,2000,0.1,40,0.2,40,62,9,18,0.0111,22.22
+20,bee balm,flower,300,0.5,30,0.15,42,62,8,18,0.05,15.0
+21,primrose,flower,150,1,35,0.15,1,11,9,17,0.125,18.75
