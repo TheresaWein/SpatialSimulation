@@ -713,15 +713,16 @@ species honeybee skills: [moving] {
 		do goto target: home.location speed: speed;
 	}
 
-	/* Aspect base: yellow ellipse with a black outline, rotated to the heading */
+	/* Aspect base: ellipse with a black outline, rotated to the heading;
+	   orange for scouts, yellow for workers */
 	aspect base {
-		draw ellipse(body_length, body_width) color: #yellow border: #black rotate: heading;
+		draw ellipse(body_length, body_width) color: (is_scout ? #orange : #yellow) border: #black rotate: heading;
 	}
 
-	/* Aspect marker: yellow circle with a black outline, marker_size wide,
-	   so the honey bee stays visible when the whole environment is shown */
+	/* Aspect marker: circle with a black outline, marker_size wide, so the honey bee stays
+	   visible when the whole environment is shown; orange for scouts, yellow for workers */
 	aspect marker {
-		draw circle(marker_size / 2) color: #yellow border: #black;
+		draw circle(marker_size / 2) color: (is_scout ? #orange : #yellow) border: #black;
 	}
 }
 
@@ -927,7 +928,7 @@ experiment bee_environment type: gui {
 			/* Legend: current day, date, clock time and day phase, the hive, nest and bee
 			   symbols, then one colour square and name per plant species of the scenario;
 			   the height adapts to the number of legend entries */
-			overlay position: {10 #px, 10 #px} size: {230 #px, (145 + length(legend_ids) * 20) #px} background: #white transparency: 0.2 border: #black rounded: true {
+			overlay position: {10 #px, 10 #px} size: {230 #px, (165 + length(legend_ids) * 20) #px} background: #white transparency: 0.2 border: #black rounded: true {
 				draw "Day " + current_day + " (" + current_date.day + "." + current_date.month + ".) "
 					+ string(current_date, "HH:mm") + " - " + (is_daytime ? "day" : "night")
 					at: {10 #px, 20 #px} color: #black font: font("Helvetica", 12, #bold);
@@ -937,15 +938,17 @@ experiment bee_environment type: gui {
 				draw "honey bee hive" at: {32 #px, 50 #px} color: #black font: font("Helvetica", 11, #plain);
 				draw triangle(12 #px) at: {18 #px, 65 #px} color: rgb(100, 60, 30) border: #black;
 				draw "wild bee nest" at: {32 #px, 70 #px} color: #black font: font("Helvetica", 11, #plain);
-				draw circle(6 #px) at: {18 #px, 85 #px} color: #yellow border: #black;
-				draw "honey bee" at: {32 #px, 90 #px} color: #black font: font("Helvetica", 11, #plain);
-				draw circle(6 #px) at: {18 #px, 105 #px} color: #black border: #white;
-				draw "wild bee" at: {32 #px, 110 #px} color: #black font: font("Helvetica", 11, #plain);
+				draw circle(6 #px) at: {18 #px, 85 #px} color: #orange border: #black;
+				draw "honey bee scout" at: {32 #px, 90 #px} color: #black font: font("Helvetica", 11, #plain);
+				draw circle(6 #px) at: {18 #px, 105 #px} color: #yellow border: #black;
+				draw "honey bee worker" at: {32 #px, 110 #px} color: #black font: font("Helvetica", 11, #plain);
+				draw circle(6 #px) at: {18 #px, 125 #px} color: #black border: #white;
+				draw "wild bee" at: {32 #px, 130 #px} color: #black font: font("Helvetica", 11, #plain);
 
 				/* Plant species colours of the active scenario */
 				loop k from: 0 to: length(legend_ids) - 1 {
 					int id <- legend_ids[k];
-					float y <- 135 #px + k * 20 #px;
+					float y <- 155 #px + k * 20 #px;
 					draw square(12 #px) at: {18 #px, y} color: species_colors[id] border: #black;
 					draw (id = 0 ? "no plant" : species_name[id]) at: {32 #px, y + 5 #px}
 						color: #black font: font("Helvetica", 11, #plain);
