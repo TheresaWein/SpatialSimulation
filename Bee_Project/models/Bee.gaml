@@ -27,21 +27,27 @@ global {
 	bool is_daytime <- true update: current_date.hour >= 6 and current_date.hour < 18;
 
 	/* Number of wild bee nests, placed at random locations in the landscape */
-	int nb_wildbee_nests <- 20;
+	int nb_wildbee_nests <- 885;
 
 	/* Number of wildbees that live in (and start from) each wild bee nest */
 	int nb_wildbees_per_nest <- 1;
 
 	/* Number of honey bees that live in (and start from) the central hive */
-	int nb_honeybees <- 20;
+	int nb_honeybees <- 2000;
 
-	/* ---------- Plant table (biodiversity scenario) ---------- */
+	/* ---------- Scenario ---------- */
 
-	/* Plant table read from the CSV file; the first row is the header */
-	file plants_csv <- csv_file("../includes/plants_biodiversity.csv", ",", true);
+	/* Landscape scenario: "biodiversity" (random patches of 21 species) or
+	   "agriculture" (rape fields with flower strips); chosen as experiment parameter */
+	string scenario <- "biodiversity" among: ["biodiversity", "agriculture"];
+
+	/* ---------- Plant table (file depends on the scenario) ---------- */
 
 	/* Name of each plant species, by species id */
 	map<int, string> species_name;
+
+	/* Type of each plant species (e.g. flower, fruit tree, monoculture), by species id */
+	map<int, string> species_type;
 
 	/* Nectar per cell of each plant species in mL, by species id */
 	map<int, float> species_nectar;
@@ -77,8 +83,18 @@ global {
 		rgb(85, 65, 180),	// 18 hyazinth: blue-violet
 		rgb(130, 85, 190),	// 19 lavender: purple
 		rgb(195, 35, 120),	// 20 bee balm: magenta
-		rgb(255, 230, 125)	// 21 primrose: pale yellow
+		rgb(255, 230, 125),	// 21 primrose: pale yellow
+		rgb(240, 235, 40)	// 22 rape: lemon yellow (agriculture monoculture)
 	];
+
+	/* Colours used for the plant map: the part of species_colors from the lowest to the
+	   highest species id present in the field, because the palette is spread over the
+	   field's value range (set after the landscape is built) */
+	list<rgb> map_colors;
+
+	/* Species ids shown in the legend: 0 (no plant) only if such cells exist,
+	   then all species of the plant table in id order (set after the landscape is built) */
+	list<int> legend_ids;
 
 	/* ---------- Landscape fields ---------- */
 
@@ -108,12 +124,38 @@ global {
 	/* Largest patch radius */
 	float patch_radius_max <- 50 #m;
 
-	/* Initialisation: reads the plant table, creates the plant patches in the fields,
-	   creates the honey bee hive in the centre with its honey bees, and the wild bee nests
-	   at random locations with their wildbees; every bee starts at its home */
+	/* ---------- Agricultural landscape (agriculture scenario) ---------- */
+
+	/* Side length of one square rape field: 500 m (8 x 8 = 64 fields) */
+	float rape_field_size <- 500 #m;
+
+	/* Strip width (in cells) used for the first build: 5 cells = 25 m */
+	int strip_width_start <- 5;
+
+	/* Target share of flower strip cells in the total area: 10 % */
+	float strip_share_target <- 0.10;
+
+	/* Accepted deviation from the target share: +/- 0.5 % (9.5 % to 10.5 %) */
+	float strip_share_tolerance <- 0.005;
+
+	/* Strip width (in cells) actually used after the share check */
+	int strip_width;
+
+	/* Actual share of flower strip cells in the total area after the share check */
+	float strip_share;
+
+	/* Initialisation: reads the plant table of the scenario, builds the landscape of the
+	   scenario, prepares the map colours and legend, creates the honey bee hive in the
+	   centre with its honey bees, and the wild bee nests at random locations with their
+	   wildbees; every bee starts at its home */
 	init {
 		do read_plant_table;
-		do create_plant_patches;
+		if (scenario = "biodiversity") {
+			do create_plant_patches;
+		} else {
+			do create_agricultural_landscape;
+		}
+		do prepare_map_legend;
 		create honeybee_hive {
 			location <- world.location;
 			create honeybee number: nb_honeybees {
@@ -129,13 +171,15 @@ global {
 		}
 	}
 
-	/* Action read_plant_table: stores name, nectar per cell and flowering period
-	   of every species in the maps, using the id column as key */
+	/* Action read_plant_table: reads plants_<scenario>.csv (first row = header) and stores
+	   name, type, nectar per cell and flowering period of every species in the maps,
+	   using the id column as key */
 	action read_plant_table {
-		matrix data <- matrix(plants_csv);
+		matrix data <- matrix(csv_file("../includes/plants_" + scenario + ".csv", ",", true));
 		loop r from: 0 to: data.rows - 1 {
 			int id <- int(data[0, r]);
 			species_name[id] <- string(data[1, r]);
+			species_type[id] <- string(data[2, r]);
 			species_nectar[id] <- float(data[6, r]);
 			species_start_day[id] <- int(data[7, r]);
 			species_end_day[id] <- int(data[8, r]);
@@ -163,6 +207,73 @@ global {
 				}
 			}
 		}
+	}
+
+	/* Action create_agricultural_landscape: divides the world into square rape fields of
+	   rape_field_size; all cells get the monoculture species (rape), except a flower strip
+	   along the northern (top) and western (left) edge of every field. Strip cells are
+	   filled in 2 x 2-cell patches, each patch with one random strip species (equal
+	   probability), so the strips form a mosaic. After building, the share of strip cells
+	   is computed and printed; if it is not within target +/- tolerance, the strip width
+	   is changed by 1 cell and the landscape is rebuilt (at most 20 attempts) */
+	action create_agricultural_landscape {
+		int rape_id <- first(species_type.keys where (species_type[each] = "monoculture"));
+		list<int> strip_ids <- species_type.keys where (species_type[each] != "monoculture");
+		int cells_per_field <- int(rape_field_size / cell_size);
+		int nb_blocks <- (nb_cells + 1) div 2;
+		int w <- strip_width_start;
+		int attempt <- 0;
+		bool accepted <- false;
+		loop while: !accepted and attempt < 20 {
+			attempt <- attempt + 1;
+
+			/* One random strip species per 2 x 2-cell patch */
+			matrix<int> block_species <- matrix_with({nb_blocks, nb_blocks}, 0);
+			loop bi from: 0 to: nb_blocks - 1 {
+				loop bj from: 0 to: nb_blocks - 1 {
+					block_species[bi, bj] <- one_of(strip_ids);
+				}
+			}
+
+			/* Fill the cells: strip species near the northern / western field edge, rape elsewhere */
+			int nb_strip_cells <- 0;
+			loop i from: 0 to: nb_cells - 1 {
+				loop j from: 0 to: nb_cells - 1 {
+					int sp <- rape_id;
+					if ((i mod cells_per_field) < w or (j mod cells_per_field) < w) {
+						sp <- block_species[i div 2, j div 2];
+						nb_strip_cells <- nb_strip_cells + 1;
+					}
+					plant_species[i, j] <- float(sp);
+					max_nectar[i, j] <- species_nectar[sp];
+					nectar[i, j] <- species_nectar[sp];
+				}
+			}
+
+			/* Share check: accept, or adjust the strip width and rebuild */
+			strip_share <- nb_strip_cells / (nb_cells * nb_cells);
+			write "Attempt " + attempt + ": strip width " + w + " cells (" + (w * cell_size) + " m), strip share "
+				+ (round(strip_share * 10000) / 100) + " %";
+			if (abs(strip_share - strip_share_target) <= strip_share_tolerance) {
+				accepted <- true;
+			} else {
+				w <- strip_share < strip_share_target ? w + 1 : max(1, w - 1);
+			}
+		}
+		strip_width <- w;
+		if (!accepted) {
+			write "Strip share not within the accepted range after 20 attempts";
+		}
+	}
+
+	/* Action prepare_map_legend: takes the part of species_colors from the lowest to the
+	   highest species id present in the field as map colours, and lists the legend ids
+	   (0 = no plant only if such cells exist, then the species of the plant table) */
+	action prepare_map_legend {
+		int min_id <- int(min(plant_species));
+		int max_id <- int(max(plant_species));
+		map_colors <- copy_between(species_colors, min_id, max_id + 1);
+		legend_ids <- (min_id = 0 ? [0] : []) + (species_name.keys sort_by each);
 	}
 
 	/* Function is_flowering: true if the species flowers on the current simulation day
@@ -302,6 +413,9 @@ species wildbee skills: [moving] {
 
 /* Experiment bee_environment: runs the simulation with a graphical display */
 experiment bee_environment type: gui {
+	/* Parameter scenario: chooses the landscape (biodiversity or agriculture) */
+	parameter "Scenario" var: scenario;
+
 	/* Output: the displays shown during the simulation */
 	output {
 		/* Display bee_display: shows the plant species, the hives and nests, and the bees;
@@ -309,8 +423,8 @@ experiment bee_environment type: gui {
 		   then the true-size bees, and the legend on top. The nectar field is not shown */
 		display bee_display type: 3d {
 			/* Plant species field as a flat map: each species id gets its flower colour
-			   from species_colors (0 = no plant); the map does not change, so it is not redrawn */
-			mesh plant_species color: palette(species_colors) scale: 0.0 refresh: false;
+			   from map_colors (0 = no plant); the map does not change, so it is not redrawn */
+			mesh plant_species color: palette(map_colors) scale: 0.0 refresh: false;
 			species honeybee_hive aspect: base;
 			species wildbee_nest aspect: base;
 			species honeybee aspect: marker;
@@ -319,8 +433,9 @@ experiment bee_environment type: gui {
 			species wildbee aspect: base;
 
 			/* Legend: current day, date, clock time and day phase, the hive, nest and bee
-			   symbols, then one colour square and name per plant species */
-			overlay position: {10 #px, 10 #px} size: {230 #px, 590 #px} background: #white transparency: 0.2 border: #black rounded: true {
+			   symbols, then one colour square and name per plant species of the scenario;
+			   the height adapts to the number of legend entries */
+			overlay position: {10 #px, 10 #px} size: {230 #px, (145 + length(legend_ids) * 20) #px} background: #white transparency: 0.2 border: #black rounded: true {
 				draw "Day " + current_day + " (" + current_date.day + "." + current_date.month + ".) "
 					+ string(current_date, "HH:mm") + " - " + (is_daytime ? "day" : "night")
 					at: {10 #px, 20 #px} color: #black font: font("Helvetica", 12, #bold);
@@ -335,11 +450,12 @@ experiment bee_environment type: gui {
 				draw circle(6 #px) at: {18 #px, 105 #px} color: #black border: #white;
 				draw "wild bee" at: {32 #px, 110 #px} color: #black font: font("Helvetica", 11, #plain);
 
-				/* Plant species colours */
-				loop k from: 0 to: length(species_colors) - 1 {
+				/* Plant species colours of the active scenario */
+				loop k from: 0 to: length(legend_ids) - 1 {
+					int id <- legend_ids[k];
 					float y <- 135 #px + k * 20 #px;
-					draw square(12 #px) at: {18 #px, y} color: species_colors[k] border: #black;
-					draw (k = 0 ? "no plant" : species_name[k]) at: {32 #px, y + 5 #px}
+					draw square(12 #px) at: {18 #px, y} color: species_colors[id] border: #black;
+					draw (id = 0 ? "no plant" : species_name[id]) at: {32 #px, y + 5 #px}
 						color: #black font: font("Helvetica", 11, #plain);
 				}
 			}
