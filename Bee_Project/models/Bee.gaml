@@ -15,11 +15,16 @@ global {
 	/* Duration of one simulation step (cycle): 1 minute */
 	float step <- 1 #minute;
 
-	/* Calendar date of the simulation start (day 1 = 20 April); used for the date in the legend */
-	date starting_date <- date([2025, 4, 20]);
+	/* Calendar date and time of the simulation start: 20 April, 06:00 (sunrise);
+	   used for the date and clock in the legend */
+	date starting_date <- date([2025, 4, 20, 6, 0, 0]);
 
-	/* Current simulation day: day 1 = 20 April, increases by 1 every 24 h of simulated time */
-	int current_day <- 1 update: int(time / #day) + 1;
+	/* Current simulation day: day 1 = 20 April, increases by 1 at every midnight;
+	   the 6 h are added because the simulation starts at 06:00 */
+	int current_day <- 1 update: int((time + 6 #h) / #day) + 1;
+
+	/* Daytime flag: true from 06:00 to 17:59, false at night (18:00 to 05:59) */
+	bool is_daytime <- true update: current_date.hour >= 6 and current_date.hour < 18;
 
 	/* Number of wild bee nests, placed at random locations in the landscape */
 	int nb_wildbee_nests <- 20;
@@ -166,6 +171,21 @@ global {
 		if (sp = 0) { return false; }
 		return current_day >= species_start_day[sp] and current_day <= species_end_day[sp];
 	}
+
+	/* Reflex skip_night: at night, as soon as every honey bee and wildbee is back home,
+	   the step is set to the time left until 06:00, so the rest of the night passes
+	   in one single cycle */
+	reflex skip_night when: !is_daytime
+			and honeybee all_match (each.location = each.home.location)
+			and wildbee all_match (each.location = each.home.location) {
+		float seconds_of_day <- current_date.hour * 3600.0 + current_date.minute * 60.0 + current_date.second;
+		step <- (current_date.hour >= 18 ? 30 #h : 6 #h) - seconds_of_day;
+	}
+
+	/* Reflex reset_step: at 06:00, after a skipped night, the step is set back to 1 minute */
+	reflex reset_step when: is_daytime and step != 1 #minute {
+		step <- 1 #minute;
+	}
 }
 
 /* Species honeybee_hive: the hive of the honey bee colony, placed in the centre of the landscape */
@@ -211,10 +231,16 @@ species honeybee skills: [moving] {
 	   it has no effect on the simulation */
 	float marker_size <- 20 #m;
 
-	/* Reflex move: every step the honey bee wanders randomly, turning by at most
-	   +/- turn_amplitude / 2 degrees and moving speed * step = 240 m */
-	reflex move {
+	/* Reflex move: during daytime the honey bee wanders randomly, turning by at most
+	   +/- turn_amplitude / 2 degrees and moving speed * step = 240 m per step */
+	reflex move when: is_daytime {
 		do wander amplitude: turn_amplitude speed: speed;
+	}
+
+	/* Reflex go_home: at night the honey bee flies straight back to its hive
+	   (at most speed * step = 240 m per step) and rests there until 06:00 */
+	reflex go_home when: !is_daytime and location != home.location {
+		do goto target: home.location speed: speed;
 	}
 
 	/* Aspect base: yellow ellipse with a black outline, rotated to the heading */
@@ -250,10 +276,16 @@ species wildbee skills: [moving] {
 	   it has no effect on the simulation */
 	float marker_size <- 20 #m;
 
-	/* Reflex move: every step the wildbee wanders randomly, turning by at most
-	   +/- turn_amplitude / 2 degrees and moving speed * step = 360 m */
-	reflex move {
+	/* Reflex move: during daytime the wildbee wanders randomly, turning by at most
+	   +/- turn_amplitude / 2 degrees and moving speed * step = 360 m per step */
+	reflex move when: is_daytime {
 		do wander amplitude: turn_amplitude speed: speed;
+	}
+
+	/* Reflex go_home: at night the wildbee flies straight back to its nest
+	   (at most speed * step = 360 m per step) and rests there until 06:00 */
+	reflex go_home when: !is_daytime and location != home.location {
+		do goto target: home.location speed: speed;
 	}
 
 	/* Aspect base: black ellipse with a yellow outline, rotated to the heading */
@@ -286,10 +318,11 @@ experiment bee_environment type: gui {
 			species honeybee aspect: base;
 			species wildbee aspect: base;
 
-			/* Legend: current day and date, the hive, nest and bee symbols,
-			   then one colour square and name per plant species */
-			overlay position: {10 #px, 10 #px} size: {190 #px, 590 #px} background: #white transparency: 0.2 border: #black rounded: true {
-				draw "Day " + current_day + " (" + current_date.day + "." + current_date.month + ".)"
+			/* Legend: current day, date, clock time and day phase, the hive, nest and bee
+			   symbols, then one colour square and name per plant species */
+			overlay position: {10 #px, 10 #px} size: {230 #px, 590 #px} background: #white transparency: 0.2 border: #black rounded: true {
+				draw "Day " + current_day + " (" + current_date.day + "." + current_date.month + ".) "
+					+ string(current_date, "HH:mm") + " - " + (is_daytime ? "day" : "night")
 					at: {10 #px, 20 #px} color: #black font: font("Helvetica", 12, #bold);
 
 				/* Hive, nest and bee symbols */
