@@ -315,6 +315,9 @@ species wildbee_nest {
 	/* Display size of the nest symbol; only for visibility, no effect on the simulation */
 	float symbol_size <- 40 #m;
 
+	/* Total nectar delivered to this nest by its wildbees, in µL */
+	float stored_nectar <- 0.0;
+
 	/* Aspect base: dark brown triangle with a black outline */
 	aspect base {
 		draw triangle(symbol_size) color: rgb(100, 60, 30) border: #black;
@@ -366,7 +369,9 @@ species honeybee skills: [moving] {
 	}
 }
 
-/* Species wildbee: a wild bee that moves randomly through the environment */
+/* Species wildbee: a wild bee that, during daytime, searches for flowering plants within its
+   perception radius, collects nectar until its load is full, brings it to its nest and rests
+   there for a short time; it does not remember flowers and searches again every cycle */
 species wildbee skills: [moving] {
 	/* Nest the wildbee lives in and starts from */
 	wildbee_nest home;
@@ -387,10 +392,115 @@ species wildbee skills: [moving] {
 	   it has no effect on the simulation */
 	float marker_size <- 20 #m;
 
-	/* Reflex move: during daytime the wildbee wanders randomly, turning by at most
-	   +/- turn_amplitude / 2 degrees and moving speed * step = 360 m per step */
-	reflex move when: is_daytime {
-		do wander amplitude: turn_amplitude speed: speed;
+	/* Radius within which the wildbee perceives flowering plants: 20 m (4 cells) */
+	float perception_radius <- 20 #m;
+
+	/* Maximum distance from its nest in which the wildbee forages */
+	float foraging_distance <- 300 #m;
+
+	/* Maximum amount of nectar the wildbee can carry, in µL */
+	float load_capacity <- 20.0;
+
+	/* Amount of nectar collected from one flower, in µL */
+	float nectar_per_flower <- 1.0;
+
+	/* Number of flowers the wildbee visits per cycle (1 min) on a flowering cell */
+	int flowers_per_cycle <- 10;
+
+	/* Time the wildbee rests in its nest after unloading */
+	float rest_duration <- 2 #minute;
+
+	/* Nectar the wildbee currently carries, in µL */
+	float load <- 0.0;
+
+	/* Number of cycles the wildbee still rests in its nest */
+	int rest_left <- 0;
+
+	/* Reflex daily_activity: during daytime, the wildbee either rests in its nest,
+	   flies home with a full load, or forages (searches, flies to a flower, collects) */
+	reflex daily_activity when: is_daytime {
+		if (rest_left > 0) {
+			rest_left <- rest_left - 1;
+		} else if (load >= load_capacity) {
+			do return_home;
+		} else {
+			do forage;
+		}
+	}
+
+	/* Action return_home: flies straight to the nest (at most speed * step = 360 m per step);
+	   on arrival, adds the load to the nest's stored nectar, empties the load and starts
+	   resting for rest_duration */
+	action return_home {
+		do goto target: home.location speed: speed;
+		if (location = home.location) {
+			home.stored_nectar <- home.stored_nectar + load;
+			load <- 0.0;
+			rest_left <- int(rest_duration / step);
+		}
+	}
+
+	/* Action forage: searches for the nearest suitable flower cell; if one is found, the
+	   wildbee flies to it and collects nectar in the same cycle; otherwise it wanders
+	   randomly (speed * step = 360 m) and is kept within its foraging distance */
+	action forage {
+		point flower <- find_flower();
+		if (flower != nil) {
+			do goto target: flower speed: speed;
+			do collect_nectar;
+		} else {
+			do wander amplitude: turn_amplitude speed: speed;
+			do stay_in_range;
+		}
+	}
+
+	/* Function find_flower: returns the centre of the nearest cell within the perception
+	   radius that lies within the foraging distance of the nest, has a plant that flowers
+	   today and holds at least the nectar of one flower; nil if there is none */
+	point find_flower {
+		int ci <- min(nb_cells - 1, int(location.x / cell_size));
+		int cj <- min(nb_cells - 1, int(location.y / cell_size));
+		int r <- int(perception_radius / cell_size);
+		point best <- nil;
+		float best_dist <- #infinity;
+		loop i from: max(0, ci - r) to: min(nb_cells - 1, ci + r) {
+			loop j from: max(0, cj - r) to: min(nb_cells - 1, cj + r) {
+				point c <- {(i + 0.5) * cell_size, (j + 0.5) * cell_size};
+				float d <- location distance_to c;
+				if (d <= perception_radius and d < best_dist and (home.location distance_to c) <= foraging_distance) {
+					int sp <- int(plant_species[i, j]);
+					if (sp > 0 and nectar[i, j] >= nectar_per_flower / 1000.0 and world.is_flowering(sp)) {
+						best <- c;
+						best_dist <- d;
+					}
+				}
+			}
+		}
+		return best;
+	}
+
+	/* Action collect_nectar: visits up to flowers_per_cycle flowers on the current cell,
+	   limited by the free load capacity and the nectar in the cell; each flower gives
+	   nectar_per_flower µL, which is removed from the nectar field (field unit: mL) */
+	action collect_nectar {
+		int i <- min(nb_cells - 1, int(location.x / cell_size));
+		int j <- min(nb_cells - 1, int(location.y / cell_size));
+		int free_flowers <- int(floor((load_capacity - load) / nectar_per_flower + 0.000001));
+		int cell_flowers <- int(floor(nectar[i, j] * 1000.0 / nectar_per_flower + 0.000001));
+		int nb_flowers <- min([flowers_per_cycle, free_flowers, cell_flowers]);
+		float amount <- nb_flowers * nectar_per_flower;
+		load <- load + amount;
+		nectar[i, j] <- max(0.0, nectar[i, j] - amount / 1000.0);
+	}
+
+	/* Action stay_in_range: if the wildbee is farther than foraging_distance from its nest,
+	   it is placed on the foraging circle around the nest and turned towards the nest */
+	action stay_in_range {
+		float d <- location distance_to home.location;
+		if (d > foraging_distance) {
+			location <- home.location + (location - home.location) * (foraging_distance / d);
+			heading <- location towards home.location;
+		}
 	}
 
 	/* Reflex go_home: at night the wildbee flies straight back to its nest
