@@ -790,11 +790,13 @@ species honeybee skills: [moving] {
 		draw ellipse(body_length, body_width) color: bee_color() border: #black rotate: heading;
 	}
 
-	/* Aspect marker: circle with a black outline, marker_size wide, so the honey bee stays
-	   visible when the whole environment is shown; orange for scouts, blue for workers
-	   following a dance, yellow for other workers */
+	/* Aspect marker: circle marker_size wide, so the honey bee stays visible when the whole
+	   environment is shown; orange for scouts, blue for workers following a dance, yellow
+	   for other workers; the outline is the fill colour mixed half with black (a pure black
+	   outline made the small markers look black in the 2D display) */
 	aspect marker {
-		draw circle(marker_size / 2) color: bee_color() border: #black;
+		rgb c <- bee_color();
+		draw circle(marker_size / 2) color: c border: blend(c, #black, 0.5);
 	}
 }
 
@@ -971,10 +973,10 @@ species wildbee skills: [moving] {
 		draw ellipse(body_length, body_width) color: #black border: #yellow rotate: heading;
 	}
 
-	/* Aspect marker: black circle with a white outline, marker_size wide,
-	   so the wildbee stays visible when the whole environment is shown */
+	/* Aspect marker: black circle with a thin yellow outline (0.5 screen pixels), marker_size
+	   wide, so the wildbee stays visible when the whole environment is shown */
 	aspect marker {
-		draw circle(marker_size / 2) color: #black border: #white;
+		draw circle(marker_size / 2) color: #black border: #yellow width: 0.5;
 	}
 }
 
@@ -1021,7 +1023,7 @@ experiment bee_environment type: gui {
 				draw "honey bee worker" at: {32 #px, 110 #px} color: #black font: font("Helvetica", 11, #plain);
 				draw circle(6 #px) at: {18 #px, 125 #px} color: #blue border: #black;
 				draw "honey bee following a dance" at: {32 #px, 130 #px} color: #black font: font("Helvetica", 11, #plain);
-				draw circle(6 #px) at: {18 #px, 145 #px} color: #black border: #white;
+				draw circle(6 #px) at: {18 #px, 145 #px} color: #black border: #yellow;
 				draw "wild bee" at: {32 #px, 150 #px} color: #black font: font("Helvetica", 11, #plain);
 
 				/* Plant colours of the active scenario: no plant, not flowering, and the
