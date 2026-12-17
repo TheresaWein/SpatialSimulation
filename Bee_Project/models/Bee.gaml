@@ -115,13 +115,23 @@ global {
 		rgb(240, 235, 40)	// 22 rape: lemon yellow (agriculture monoculture)
 	];
 
-	/* Colours used for the plant map: the part of species_colors from the lowest to the
-	   highest species id present in the field, because the palette is spread over the
-	   field's value range (set after the landscape is built) */
+	/* Colour of the cells of a plant species outside its flowering period: a green slightly
+	   darker than the no plant green (150, 215, 110) */
+	rgb not_flowering_color <- rgb(120, 180, 85);
+
+	/* Lowest and highest species id present in the plant field (set after the landscape
+	   is built); the map palette covers exactly this range */
+	int map_min_id;
+	int map_max_id;
+
+	/* Colours used for the plant map, one per species id from map_min_id to map_max_id,
+	   because the palette is spread over the field's value range: the flower colour of
+	   species that flower today, not_flowering_color for the others (updated daily) */
 	list<rgb> map_colors;
 
-	/* Species ids shown in the legend: 0 (no plant) only if such cells exist,
-	   then all species of the plant table in id order (set after the landscape is built) */
+	/* Ids shown in the legend: 0 (no plant) only if such cells exist, -1 (not flowering)
+	   if a species of the plant table does not flower today, then the species that flower
+	   today in id order (updated daily) */
 	list<int> legend_ids;
 
 	/* ---------- Landscape fields ---------- */
@@ -266,7 +276,8 @@ global {
 
 	/* Reflex update_flowering: once per day (first cycle of a new day), species that start
 	   flowering today get nectar 0 in all their cells and start to regrow; species whose
-	   flowering ended yesterday get nectar 0 and stop regrowing */
+	   flowering ended yesterday get nectar 0 and stop regrowing; then the map colours and
+	   the legend are updated to the flowering species of the day */
 	reflex update_flowering when: current_day != last_flowering_update_day {
 		last_flowering_update_day <- current_day;
 		list<int> starting <- species_name.keys where (species_start_day[each] = current_day);
@@ -287,6 +298,7 @@ global {
 				}
 			}
 		}
+		do update_map_colors;
 	}
 
 	/* Reflex regrow_nectar: during daytime, every regrowth_interval minutes (with 60: at
@@ -398,14 +410,26 @@ global {
 		}
 	}
 
-	/* Action prepare_map_legend: takes the part of species_colors from the lowest to the
-	   highest species id present in the field as map colours, and lists the legend ids
-	   (0 = no plant only if such cells exist, then the species of the plant table) */
+	/* Action prepare_map_legend: stores the lowest and highest species id present in the
+	   field, then sets the map colours and legend ids for day 1 */
 	action prepare_map_legend {
-		int min_id <- int(min(plant_species));
-		int max_id <- int(max(plant_species));
-		map_colors <- copy_between(species_colors, min_id, max_id + 1);
-		legend_ids <- (min_id = 0 ? [0] : []) + (species_name.keys sort_by each);
+		map_min_id <- int(min(plant_species));
+		map_max_id <- int(max(plant_species));
+		do update_map_colors;
+	}
+
+	/* Action update_map_colors: builds the map colours for the ids from map_min_id to
+	   map_max_id (flower colour if the species flowers today or for 0 = no plant,
+	   otherwise not_flowering_color) and the legend ids (0 = no plant only if such cells
+	   exist, -1 = not flowering if a species does not flower today, then the species that
+	   flower today) */
+	action update_map_colors {
+		map_colors <- [];
+		loop id from: map_min_id to: map_max_id {
+			add ((id = 0 or is_flowering(id)) ? species_colors[id] : not_flowering_color) to: map_colors;
+		}
+		list<int> flowering_ids <- (species_name.keys where is_flowering(each)) sort_by each;
+		legend_ids <- (map_min_id = 0 ? [0] : []) + (length(flowering_ids) < length(species_name) ? [-1] : []) + flowering_ids;
 	}
 
 	/* Function is_flowering: true if the species flowers on the current simulation day
@@ -506,8 +530,8 @@ species honeybee skills: [moving] {
 	/* Radius within which the honey bee perceives flowering plants: 30 m (6 cells) */
 	float perception_radius <- 30 #m;
 
-	/* Maximum distance from the hive in which the honey bee forages */
-	float foraging_distance <- 300 #m;
+	/* Maximum distance from the hive in which the honey bee forages (scouts and workers): 2 km */
+	float foraging_distance <- 2000 #m;
 
 	/* Maximum amount of nectar the honey bee can carry, in µL */
 	float load_capacity <- 40.0;
@@ -521,8 +545,9 @@ species honeybee skills: [moving] {
 	/* Time the honey bee rests in the hive after unloading */
 	float rest_duration <- 2 #minute;
 
-	/* Nectar left in a cell from which the cell counts as a rich patch, in mL */
-	float rich_nectar <- 1.0;
+	/* Share of the cell's maximum nectar (max_nectar of its species) that must be left
+	   for the cell to count as a rich patch: 50 % */
+	float rich_share <- 0.5;
 
 	/* Time during which a scout's dance can be followed by workers */
 	float dance_duration <- 30 #minute;
@@ -540,8 +565,8 @@ species honeybee skills: [moving] {
 	   the worker then waits in the hive for a dance */
 	point patch <- nil;
 
-	/* True if the last visited cell still had at least rich_nectar after the visit;
-	   used by scouts to decide on a dance and by workers to keep their patch */
+	/* True if the last visited cell still had at least rich_share of its maximum nectar
+	   after the visit; used by scouts to decide on a dance and by workers to keep their patch */
 	bool last_cell_rich <- false;
 
 	/* Scout: location of the last visited cell, danced for if it was rich */
@@ -694,7 +719,7 @@ species honeybee skills: [moving] {
 				add sp to: pollen;
 			}
 		}
-		last_cell_rich <- nectar[i, j] >= rich_nectar;
+		last_cell_rich <- max_nectar[i, j] > 0 and nectar[i, j] >= rich_share * max_nectar[i, j];
 	}
 
 	/* Action stay_in_range: if the honey bee is farther than foraging_distance from the hive,
@@ -915,9 +940,10 @@ experiment bee_environment type: gui {
 		   the plant mesh is drawn first, then hive and nests, then the bee markers,
 		   then the true-size bees, and the legend on top. The nectar field is not shown */
 		display bee_display type: 3d {
-			/* Plant species field as a flat map: each species id gets its flower colour
-			   from map_colors (0 = no plant); the map does not change, so it is not redrawn */
-			mesh plant_species color: palette(map_colors) scale: 0.0 refresh: false;
+			/* Plant species field as a flat map: each species id gets its colour from
+			   map_colors (flower colour while flowering, not_flowering_color otherwise, 0 = no plant);
+			   the colours change once a day, so the map is redrawn every cycle */
+			mesh plant_species color: palette(map_colors) scale: 0.0 refresh: true;
 			species honeybee_hive aspect: base;
 			species wildbee_nest aspect: base;
 			species honeybee aspect: marker;
@@ -926,7 +952,8 @@ experiment bee_environment type: gui {
 			species wildbee aspect: base;
 
 			/* Legend: current day, date, clock time and day phase, the hive, nest and bee
-			   symbols, then one colour square and name per plant species of the scenario;
+			   symbols, then one colour square and name for no plant, not flowering and each
+		   species that flowers today;
 			   the height adapts to the number of legend entries */
 			overlay position: {10 #px, 10 #px} size: {230 #px, (165 + length(legend_ids) * 20) #px} background: #white transparency: 0.2 border: #black rounded: true {
 				draw "Day " + current_day + " (" + current_date.day + "." + current_date.month + ".) "
@@ -945,12 +972,13 @@ experiment bee_environment type: gui {
 				draw circle(6 #px) at: {18 #px, 125 #px} color: #black border: #white;
 				draw "wild bee" at: {32 #px, 130 #px} color: #black font: font("Helvetica", 11, #plain);
 
-				/* Plant species colours of the active scenario */
+				/* Plant colours of the active scenario: no plant, not flowering, and the
+				   species that flower today */
 				loop k from: 0 to: length(legend_ids) - 1 {
 					int id <- legend_ids[k];
 					float y <- 155 #px + k * 20 #px;
-					draw square(12 #px) at: {18 #px, y} color: species_colors[id] border: #black;
-					draw (id = 0 ? "no plant" : species_name[id]) at: {32 #px, y + 5 #px}
+					draw square(12 #px) at: {18 #px, y} color: (id = -1 ? not_flowering_color : species_colors[id]) border: #black;
+					draw (id = -1 ? "not flowering" : (id = 0 ? "no plant" : species_name[id])) at: {32 #px, y + 5 #px}
 						color: #black font: font("Helvetica", 11, #plain);
 				}
 			}
