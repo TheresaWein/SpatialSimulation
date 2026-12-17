@@ -1054,6 +1054,31 @@ experiment bee_environment type: gui {
 			}
 		}
 
+		/* Display pollination_charts: two time series side by side, cumulative pollinations
+		   per plant species since the start, left by honey bees (pollinations_by_honeybees),
+		   right by wild bees (pollinations_by_wildbees); one line per species of the plant
+		   table, in its species colour. The display is updated only at each full hour
+		   (current_date.minute = 0, also at 06:00 after a skipped night), so one point per
+		   hour is added; the x-axis is the time step (cycle), the y-axis the pollinations */
+		display pollination_charts type: 2d refresh: current_date.minute = 0 {
+			/* Chart: cumulative pollinations per species by honey bees */
+			chart "Pollinations by honey bees (cumulative)" type: series
+					size: {0.5, 1.0} position: {0.0, 0.0}
+					x_label: "time step (cycle)" y_label: "pollinations" {
+				datalist legend: (species_name.keys sort_by each) collect species_name[each]
+					value: (species_name.keys sort_by each) collect pollinations_by_honeybees[each]
+					color: (species_name.keys sort_by each) collect species_colors[each];
+			}
+			/* Chart: cumulative pollinations per species by wild bees */
+			chart "Pollinations by wild bees (cumulative)" type: series
+					size: {0.5, 1.0} position: {0.5, 0.0}
+					x_label: "time step (cycle)" y_label: "pollinations" {
+				datalist legend: (species_name.keys sort_by each) collect species_name[each]
+					value: (species_name.keys sort_by each) collect pollinations_by_wildbees[each]
+					color: (species_name.keys sort_by each) collect species_colors[each];
+			}
+		}
+
 		/* Monitor: workers that are in the hive and have no patch, i.e. wait for a dance
 		   (resting workers included; at night all workers without a patch) */
 		monitor "Honey bees in hive waiting for a dance" value: honeybee count (!each.is_scout
